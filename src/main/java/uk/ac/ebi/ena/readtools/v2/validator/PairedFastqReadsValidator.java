@@ -70,57 +70,31 @@ public class PairedFastqReadsValidator extends FastqReadsValidator {
     addCount++;
 
     if (pairingBloomWrapper != null && labels != null) {
+      // Name and index are derived from the same regex match, so match once and read both
+      // groups rather than running the same patterns twice per read.
+      String readName = read.getName();
       if (readStyle == ReadStyle.CASAVA18) {
-        pairingBloomWrapper.add(getCasavaReadNameWithoutIndex(read.getName(), readCount));
-        labels.add(getCasavaReadIndex(read.getName(), readCount));
+        Matcher matcher = P_CASAVA_18_NAME.matcher(readName);
+        if (!matcher.matches()) {
+          throw new ReadsValidationException(
+              String.format("Line [%s] does not match %s regexp", readName, ReadStyle.CASAVA18),
+              readCount);
+        }
+        pairingBloomWrapper.add(matcher.group(1));
+        labels.add(matcher.group(3));
       } else {
-        pairingBloomWrapper.add(getNonCasavaReadNameWithoutIndex(read.getName()));
-        labels.add(getNonCasavaReadIndex(read.getName()));
+        String nameWithoutIndex = readName;
+        String index = providerName;
+        if (!CASAVA_LIKE_EXCLUDE_REGEXP.matcher(readName).find()) {
+          Matcher m = SPLIT_REGEXP.matcher(readName);
+          if (m.find()) {
+            nameWithoutIndex = m.group(1);
+            index = m.group(2);
+          }
+        }
+        pairingBloomWrapper.add(nameWithoutIndex);
+        labels.add(index);
       }
     }
-  }
-
-  private String getCasavaReadNameWithoutIndex(String readName, long readIndex)
-      throws ReadsValidationException {
-    Matcher matcher = P_CASAVA_18_NAME.matcher(readName);
-    if (!matcher.matches()) {
-      throw new ReadsValidationException(
-          String.format("Line [%s] does not match %s regexp", readName, ReadStyle.CASAVA18),
-          readIndex);
-    }
-    return matcher.group(1);
-  }
-
-  private String getCasavaReadIndex(String readName, long readIndex)
-      throws ReadsValidationException {
-    Matcher matcher = P_CASAVA_18_NAME.matcher(readName);
-    if (!matcher.matches()) {
-      throw new ReadsValidationException(
-          String.format("Line [%s] does not match %s regexp", readName, ReadStyle.CASAVA18),
-          readIndex);
-    }
-    return matcher.group(3);
-  }
-
-  private String getNonCasavaReadNameWithoutIndex(String readName) {
-    Matcher casavaLikeMatcher = CASAVA_LIKE_EXCLUDE_REGEXP.matcher(readName);
-    if (!casavaLikeMatcher.find()) {
-      Matcher m = SPLIT_REGEXP.matcher(readName);
-      if (m.find()) {
-        return m.group(1);
-      }
-    }
-    return readName;
-  }
-
-  private String getNonCasavaReadIndex(String readName) {
-    Matcher casavaLikeMatcher = CASAVA_LIKE_EXCLUDE_REGEXP.matcher(readName);
-    if (!casavaLikeMatcher.find()) {
-      Matcher m = SPLIT_REGEXP.matcher(readName);
-      if (m.find()) {
-        return m.group(2);
-      }
-    }
-    return providerName;
   }
 }

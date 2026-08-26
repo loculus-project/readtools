@@ -11,9 +11,7 @@
 package uk.ac.ebi.ena.readtools.v2.validator;
 
 import htsjdk.samtools.SAMException;
-import java.util.HashSet;
 import java.util.Iterator;
-import java.util.Set;
 import org.apache.commons.lang3.StringUtils;
 import uk.ac.ebi.ena.readtools.v2.FileFormat;
 import uk.ac.ebi.ena.readtools.v2.provider.ReadsProvider;
@@ -22,7 +20,22 @@ import uk.ac.ebi.ena.readtools.v2.read.IRead;
 
 public class InsdcReadsValidator extends ReadsValidator {
   public static final String IUPAC_CODES = "ACGTURYSWKMBDHVN.-";
-  private final Set<Character> iupacSet;
+  private static final String AUTCG_CODES = "AUTCG";
+
+  // ASCII lookup tables, case-folded at class-init, so the per-base hot loop needs no
+  // toUpperCase() allocation and no boxed HashSet lookup.
+  private static final boolean[] IUPAC_LOOKUP = buildLookup(IUPAC_CODES);
+  private static final boolean[] AUTCG_LOOKUP = buildLookup(AUTCG_CODES);
+
+  private static boolean[] buildLookup(String codes) {
+    boolean[] table = new boolean[128];
+    for (char c : codes.toCharArray()) {
+      table[Character.toUpperCase(c)] = true;
+      table[Character.toLowerCase(c)] = true;
+    }
+    return table;
+  }
+
   private static final int MIN_QUALITY_SCORE = 30;
 
   public static String ERROR_NULL_READS = "Reads cannot be null";
@@ -47,11 +60,6 @@ public class InsdcReadsValidator extends ReadsValidator {
 
   public InsdcReadsValidator(long readCountLimit) {
     super(readCountLimit);
-
-    iupacSet = new HashSet<>();
-    for (char c : IUPAC_CODES.toCharArray()) {
-      iupacSet.add(c);
-    }
   }
 
   public long getReadCount() {
@@ -127,15 +135,39 @@ public class InsdcReadsValidator extends ReadsValidator {
         }
 
         basesCount += effectiveBases.length();
-        for (char base : effectiveBases.toUpperCase().toCharArray()) {
-          if (iupacSet.contains(base)) {
-            if (base == 'A' || base == 'U' || base == 'T' || base == 'C' || base == 'G') {
-              autcgCount++;
+        // Fast path: pure-ASCII bases, checked against case-folded lookup tables with no
+        // allocation. Non-ASCII bases fall back to the original String.toUpperCase() path so
+        // that exotic case-folding (e.g. U+017F LATIN SMALL LETTER LONG S -> 'S') keeps
+        // behaving exactly as before.
+        int readAutcgCount = 0;
+        boolean nonAscii = false;
+        for (int i = 0, len = effectiveBases.length(); i < len; i++) {
+          char base = effectiveBases.charAt(i);
+          if (base >= 128) {
+            nonAscii = true;
+            break;
+          }
+          if (IUPAC_LOOKUP[base]) {
+            if (AUTCG_LOOKUP[base]) {
+              readAutcgCount++;
             }
           } else {
             throw new ReadsValidationException(ERROR_NOT_IUPAC, readCount, effectiveBases);
           }
         }
+        if (nonAscii) {
+          readAutcgCount = 0;
+          for (char base : effectiveBases.toUpperCase().toCharArray()) {
+            if (IUPAC_CODES.indexOf(base) >= 0) {
+              if (AUTCG_CODES.indexOf(base) >= 0) {
+                readAutcgCount++;
+              }
+            } else {
+              throw new ReadsValidationException(ERROR_NOT_IUPAC, readCount, effectiveBases);
+            }
+          }
+        }
+        autcgCount += readAutcgCount;
 
         int totalQuality = 0;
         for (char q : effectiveQualityScores.toCharArray()) {
